@@ -1,0 +1,6 @@
+db_path = "data/werewolf.sqlite3"
+
+[ai]
+base_url = ""
+key = ""
+model = ""

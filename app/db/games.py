@@ -9,7 +9,8 @@ from uuid import UUID, uuid4
 from pydantic import AwareDatetime, BaseModel, Field, NonNegativeInt, PositiveInt
 
 from app.engine.events import GameCreated, GameEvent
-from app.engine.types import BoardConfig, Phase
+from app.engine.game import GameEngine
+from app.engine.types import BoardConfig, Phase, Role
 
 
 class PlayerSummary(BaseModel):
@@ -61,6 +62,28 @@ class GameStore:
             audience="public",
             payload=GameCreated(board=game.board),
         )
+        self._save(game, (event,), {})
+        return game
+
+    def save_game(self, engine: GameEngine) -> Game:
+        if engine.phase != Phase.FINISHED:
+            raise ValueError("只能保存已结束的对局")
+        view = engine.god_view()
+        game = Game(
+            id=engine.game_id,
+            board=engine.board,
+            phase=engine.phase,
+            round_no=engine.round_no,
+            created_at=view.events[0].created_at,
+            players=[
+                PlayerSummary(seat=seat, name=f"{seat}号", alive=seat in view.alive)
+                for seat in view.roles
+            ],
+        )
+        self._save(game, view.events, view.roles)
+        return game
+
+    def _save(self, game: Game, events: tuple[GameEvent, ...], roles: dict[int, Role]) -> None:
         with self._connect() as connection:
             connection.execute(
                 """INSERT INTO games (id, board_json, phase, round_no, created_at)
@@ -73,22 +96,30 @@ class GameStore:
                     game.created_at.isoformat(),
                 ),
             )
-            connection.execute(
+            connection.executemany(
+                """INSERT INTO players (game_id, seat, name, role, alive)
+                   VALUES (?, ?, ?, ?, ?)""",
+                ((str(game.id), player.seat, player.name, roles[player.seat], player.alive)
+                 for player in game.players),
+            )
+            connection.executemany(
                 """INSERT INTO events
                    (game_id, seq, round_no, phase, event_type, payload_json, audience_json, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    str(event.game_id),
-                    event.seq,
-                    event.round_no,
-                    event.phase,
-                    event.payload.type,
-                    event.payload.model_dump_json(exclude={"type"}),
-                    json.dumps(event.audience),
-                    event.created_at.isoformat(),
+                    (
+                        str(event.game_id),
+                        event.seq,
+                        event.round_no,
+                        event.phase,
+                        event.payload.type,
+                        event.payload.model_dump_json(exclude={"type"}),
+                        json.dumps(event.audience),
+                        event.created_at.isoformat(),
+                    )
+                    for event in events
                 ),
             )
-        return game
 
     def get_game(self, game_id: str) -> Game | None:
         with self._connect() as connection:

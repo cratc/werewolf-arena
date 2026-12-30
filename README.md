@@ -1,6 +1,6 @@
 # AI 狼人杀斗蛐蛐
 
-纯 AI 玩家对局，人类以上帝视角观赛。当前是 [四周计划](PLAN.md) **第一阶段第 1 天**：可创建、保存、查询空对局。没有发牌、回合推进、胜负判定或模型调用。规则、术语和相关项目的核实状态见[资料库](docs/research/README.md)。
+纯 AI 玩家对局，人类以上帝视角观赛。当前是 [四周计划](PLAN.md) **第一阶段第 2 天**：九人标准局可用随机决策跑完整局、校验事件及保存到 SQLite。现有 Web 接口仍只创建空对局，未接模型。规则、术语和相关项目的核实状态见[资料库](docs/research/README.md)。
 
 ## 安装
 
@@ -27,13 +27,40 @@ python -m pip install -r requirements.txt
 
 `config.toml` 和默认数据库目录已加入 `.gitignore`。不要把真实密钥写进示例文件、源码或对局日志。
 
-## 冒烟测试
+## 九人标准局
+
+```bash
+python scripts/autoplay.py                       # 默认检查 20 局，不写数据库
+python scripts/autoplay.py --games 1 --seed 42   # 复现指定局
+```
+
+狼队由存活狼中座号最小者代表，允许空刀、自刀。女巫每晚最多用一瓶药，解药用完不再获知刀口。刀毒同中只死一次且不能开枪。夜间死讯不公开死因；发言按座号递增，投票全部完成后公开票型，平票或全弃票无人出局。死亡技能处理后判胜，双方同时达成条件记和局。
+
+```python
+from app.config import load_settings
+from app.db.games import GameStore
+from app.engine.decision import RandomDecision
+from app.engine.game import GameEngine
+
+engine = GameEngine(seed=42)
+result = engine.run(RandomDecision(seed=42))
+store = GameStore(load_settings().db_path)
+store.initialize()
+saved = store.save_game(engine)
+```
+
+也可先调用 `engine.advance()` 发牌，再按 `engine.request` 中的玩家视角和合法选项调用 `engine.advance(action)`。发言允许替换占位文本。`player_view(座号)` 只提供公开与本人可见信息，`god_view()` 含完整事件，不能传给玩家。
+
+发牌和随机决策分别设种子。固定发牌种子时，局 ID 由种子生成，事件时间为从 Unix 纪元起按序递增的逻辑时间，以便逐条比较。要在同一数据库多次保存同种子对局，构造时传不同的 `game_id`（例如 `uuid4()`）。不指定发牌种子则使用随机局 ID 和实际 UTC 时间。
+
+## 测试
 
 ```bash
 python -m unittest discover -s tests -v
+# 安装 pytest 后也可运行：python -m pytest -q
 ```
 
-测试用 FastAPI `TestClient` 在进程内发请求，不监听端口。每项使用独立临时数据库，覆盖健康检查、空对局和首条事件落盘、重建应用后查回原局、未知对局 404、首页与静态资源。测试客户端使用定时唤醒以兼容限制线程通知的沙箱，不影响应用运行。
+引擎测试覆盖技能边界、胜负、信息隔离、固定种子复现与整局事件落盘。冒烟测试用 FastAPI `TestClient` 在进程内发请求，不监听端口。每项使用独立临时数据库，覆盖健康检查、空对局和首条事件落盘、重建应用后查回原局、未知对局 404、首页与静态资源。测试客户端使用定时唤醒以兼容限制线程通知的沙箱，不影响应用运行。
 
 ## 本地启动
 
@@ -60,12 +87,13 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 app/
   main.py          FastAPI 应用工厂、路由和生命周期
   config.py        TOML 与环境变量读取
-  engine/          阶段、角色、板子、事件载荷与规则引擎协议
+  engine/          九人规则引擎、决策接口、视角与事件模型
   ai/              模型配置占位，不依赖规则引擎
   db/              三张表的 schema.sql 和 SQLite 读写
 static/            原生观赛占位页
-tests/             TestClient 冒烟测试
+scripts/           随机跑局与事件校验
+tests/             引擎规则测试与 TestClient 冒烟测试
 docs/research/     规则、黑话、AI 项目笔记和来源索引
 ```
 
-下一步按计划只推进第 2 天的 9 人标准局状态机。6/12 人板子、AI 接入和完整观赛界面均不在当前交付范围。
+6/12 人板子、AI 接入和完整观赛界面均不在当前交付范围。

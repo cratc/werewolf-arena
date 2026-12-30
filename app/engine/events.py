@@ -12,8 +12,13 @@ class EventType(StrEnum):
     PHASE_CHANGED = "phase_changed"
     ROLE_ASSIGNED = "role_assigned"
     SKILL_USED = "skill_used"
+    WITCH_NOTIFIED = "witch_notified"
+    INSPECTION = "inspection"
+    ANNOUNCEMENT = "announcement"
+    SPEECH_ORDER = "speech_order"
     SPEECH = "speech"
     VOTE_CAST = "vote_cast"
+    VOTE_RESULT = "vote_result"
     PLAYER_DIED = "player_died"
     GAME_ENDED = "game_ended"
 
@@ -41,10 +46,32 @@ class SkillUsed(BaseModel):
     target: PositiveInt | None
 
 
+class WitchNotified(BaseModel):
+    type: Literal[EventType.WITCH_NOTIFIED] = EventType.WITCH_NOTIFIED
+    target: PositiveInt | None
+
+
+class Inspection(BaseModel):
+    type: Literal[EventType.INSPECTION] = EventType.INSPECTION
+    target: PositiveInt
+    team: Literal["good", "wolves"]
+
+
+class Announcement(BaseModel):
+    type: Literal[EventType.ANNOUNCEMENT] = EventType.ANNOUNCEMENT
+    deaths: tuple[PositiveInt, ...]
+    peaceful: bool
+
+
+class SpeechOrder(BaseModel):
+    type: Literal[EventType.SPEECH_ORDER] = EventType.SPEECH_ORDER
+    seats: tuple[PositiveInt, ...]
+
+
 class Speech(BaseModel):
     type: Literal[EventType.SPEECH] = EventType.SPEECH
     seat: PositiveInt
-    text: str = Field(min_length=1)
+    text: str = ""
 
 
 class VoteCast(BaseModel):
@@ -53,19 +80,32 @@ class VoteCast(BaseModel):
     target: PositiveInt | None
 
 
+class VoteResult(BaseModel):
+    type: Literal[EventType.VOTE_RESULT] = EventType.VOTE_RESULT
+    ballots: tuple[VoteCast, ...]
+    exiled: PositiveInt | None
+
+
 class PlayerDied(BaseModel):
     type: Literal[EventType.PLAYER_DIED] = EventType.PLAYER_DIED
     seat: PositiveInt
     causes: tuple[Literal["attack", "poison", "exile", "shot", "duel"], ...] = Field(min_length=1)
 
 
+Result = Literal["good", "wolves", "draw"]
+Audience = Literal["referee", "public"] | tuple[PositiveInt, ...]
+
+
 class GameEnded(BaseModel):
     type: Literal[EventType.GAME_ENDED] = EventType.GAME_ENDED
-    result: Literal["good", "wolves", "draw"]
+    result: Result
 
 
 PlayerAction = SkillUsed | Speech | VoteCast
-EventPayload = GameCreated | PhaseChanged | RoleAssigned | PlayerAction | PlayerDied | GameEnded
+EventPayload = (
+    GameCreated | PhaseChanged | RoleAssigned | PlayerAction | WitchNotified | Inspection
+    | Announcement | SpeechOrder | VoteResult | PlayerDied | GameEnded
+)
 
 
 class GameEvent(BaseModel):
@@ -76,5 +116,5 @@ class GameEvent(BaseModel):
     round_no: NonNegativeInt
     phase: Phase
     created_at: AwareDatetime
-    audience: Literal["referee", "public"] | tuple[PositiveInt, ...] = "referee"
+    audience: Audience = "referee"
     payload: EventPayload = Field(discriminator="type")

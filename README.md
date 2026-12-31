@@ -1,6 +1,6 @@
 # AI 狼人杀斗蛐蛐
 
-纯 AI 玩家对局，人类以上帝视角观赛。当前是 [四周计划](PLAN.md) **第一阶段第 2 天**：九人标准局可用随机决策跑完整局、校验事件及保存到 SQLite。现有 Web 接口仍只创建空对局，未接模型。规则、术语和相关项目的核实状态见[资料库](docs/research/README.md)。
+纯 AI 玩家对局，人类以上帝视角观赛。当前是 [四周计划](PLAN.md) **第一阶段第 3 天**：九人标准局可用随机决策跑完整局、保存到 SQLite，并按事件日志重演整局或任意非空前缀。现有 Web 接口仍只创建空对局，未接模型。规则、术语和相关项目的核实状态见[资料库](docs/research/README.md)。
 
 ## 安装
 
@@ -34,16 +34,20 @@ python scripts/autoplay.py                       # 默认检查 20 局，不写�
 python scripts/autoplay.py --games 1 --seed 42   # 复现指定局
 ```
 
-狼队由存活狼中座号最小者代表，允许空刀、自刀。女巫每晚最多用一瓶药，解药用完不再获知刀口。刀毒同中只死一次且不能开枪。夜间死讯不公开死因；发言按座号递增，投票全部完成后公开票型，平票或全弃票无人出局。死亡技能处理后判胜，双方同时达成条件记和局。
+狼队由存活狼中座号最小者代表，允许空刀、自刀。女巫默认仅首夜可自救，每晚最多用一瓶药，解药用完不再获知刀口。刀毒同中只死一次且不能开枪。夜间死讯不公开死因；发言按座号递增，投票全部完成后公开票型，平票或全弃票无人出局。死亡技能处理后判胜。屠边和屠城下，双方同时达成条件默认和局（`simultaneous_win="draw"`），可改为好人胜（`"good"`）或狼人胜（`"wolves"`）。
 
 ```python
 from app.config import load_settings
 from app.db.games import GameStore
 from app.engine.decision import RandomDecision
 from app.engine.game import GameEngine
+from app.engine.replay import replay
 
 engine = GameEngine(seed=42)
 result = engine.run(RandomDecision(seed=42))
+events = engine.god_view().events
+verified = replay(events)
+first_night = replay(events[:12])
 store = GameStore(load_settings().db_path)
 store.initialize()
 saved = store.save_game(engine)
@@ -51,7 +55,9 @@ saved = store.save_game(engine)
 
 也可先调用 `engine.advance()` 发牌，再按 `engine.request` 中的玩家视角和合法选项调用 `engine.advance(action)`。发言允许替换占位文本。`player_view(座号)` 只提供公开与本人可见信息，`god_view()` 含完整事件，不能传给玩家。
 
-发牌和随机决策分别设种子。固定发牌种子时，局 ID 由种子生成，事件时间为从 Unix 纪元起按序递增的逻辑时间，以便逐条比较。要在同一数据库多次保存同种子对局，构造时传不同的 `game_id`（例如 `uuid4()`）。不指定发牌种子则使用随机局 ID 和实际 UTC 时间。
+发牌和随机决策分别设种子。固定发牌种子时，局 ID 由种子生成，事件时间为从 Unix 纪元起按序递增的逻辑时间，以便逐条比较。要在同一数据库多次保存同种子对局，构造时传不同的 `game_id`（例如 `uuid4()`）。不指定发牌种子则使用随机局 ID 和实际 UTC 时间。指定 `fixed_roles={座号: Role, ...}` 时不洗牌，须提供 1–9 号全部座位且角色数量与板子一致。
+
+`replay(events)` 不依赖种子或数据库。它按开局配置、发牌和玩家行动重跑引擎，逐条校验序号、轮次、阶段、受众和内容；不一致时抛出带 `seq` 的 `ValueError`。返回的 `GodView` 沿用首事件的局 ID 和各事件原时间戳，未到 `GameEnded` 时 `result` 为 `None`。回放验证的是规则和日志的一致性，无法识别改写后仍自洽的输入，例如单独替换一段合法发言。
 
 ## 测试
 

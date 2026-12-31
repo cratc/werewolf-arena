@@ -39,18 +39,26 @@ def winner(roles: set[Role], board: BoardConfig) -> Result | None:
     if board.win_condition == "eliminate_all":
         good_lost = villagers_dead and gods_dead
     if wolves_dead:
-        return "draw" if good_lost else "good"
+        return board.simultaneous_win if good_lost else "good"
     return "wolves" if good_lost else None
 
 
 class GameEngine:
     def __init__(
-        self, board: BoardConfig = STANDARD_9, *, seed: int | None = None, game_id: UUID | None = None
+        self, board: BoardConfig = STANDARD_9, *, seed: int | None = None, game_id: UUID | None = None,
+        fixed_roles: dict[int, Role] | None = None,
     ):
         if board.roles != STANDARD_9.roles or board.sheriff_election:
             raise ValueError("仅支持无警长的九人标准局")
-        self.board = board.model_copy(deep=True)
-        self._random = Random(seed)
+        self._board = board.model_copy(deep=True)
+        if fixed_roles is None:
+            deck = list(Counter(board.roles).elements())
+            Random(seed).shuffle(deck)
+        else:
+            seats = range(1, sum(board.roles.values()) + 1)
+            if fixed_roles.keys() != set(seats) or Counter(fixed_roles.values()) != board.roles:
+                raise ValueError("固定发牌的座位或角色数量与板子不符")
+            deck = [fixed_roles[seat] for seat in seats]
         self.game_id = game_id or (uuid4() if seed is None else uuid5(NAMESPACE_URL, f"arena:{seed}"))
         self._logical_clock = seed is not None
         self.phase = Phase.WAITING
@@ -60,9 +68,13 @@ class GameEngine:
         self._alive: set[int] = set()
         self._heal = self._poison = True
         self._events: list[GameEvent] = []
-        self._turns = self._play()
+        self._turns = self._play(deck)
         self._choices: Choices = ()
-        self._emit(GameCreated(board=self.board), "public")
+        self._emit(GameCreated(board=self._board), "public")
+
+    @property
+    def board(self) -> BoardConfig:
+        return self._board.model_copy(deep=True)
 
     @property
     def alive(self) -> tuple[int, ...]:
@@ -152,10 +164,8 @@ class GameEngine:
         self._emit(action, audience)
         return action
 
-    def _play(self) -> Turns:
+    def _play(self, deck: list[Role]) -> Turns:
         self._phase(Phase.DEAL)
-        deck = list(Counter(self.board.roles).elements())
-        self._random.shuffle(deck)
         self._roles = dict(enumerate(deck, 1))
         self._alive = set(self._roles)
         for seat, role in self._roles.items():
@@ -183,7 +193,7 @@ class GameEngine:
             options = [SkillUsed(seat=witch, skill="pass", target=None)]
             if self._heal:
                 self._emit(WitchNotified(target=victim), (witch,))
-                policy = self.board.witch_self_save
+                policy = self._board.witch_self_save
                 self_save = policy == "always" or (policy == "first_night" and self.round_no == 1)
                 if victim is not None and (victim != witch or self_save):
                     options.append(SkillUsed(seat=witch, skill="heal", target=victim))
@@ -258,4 +268,4 @@ class GameEngine:
                 self._emit(shot, "public")
                 self._die(PlayerDied(seat=shot.target, causes=("shot",)), "public")
         self._phase(Phase.SETTLEMENT)
-        self.result = winner({self._roles[seat] for seat in self._alive}, self.board)
+        self.result = winner({self._roles[seat] for seat in self._alive}, self._board)

@@ -18,6 +18,9 @@ from app.engine.types import STANDARD_9, Phase, Role
 
 
 def validate(view: GodView) -> None:
+    if not view.events or not isinstance(view.events[0].payload, GameCreated):
+        raise ValueError("事件 1: 缺少开局事件")
+    board = view.events[0].payload.board
     phase = Phase.WAITING
     round_no = 0
     alive = set(range(1, 10))
@@ -36,8 +39,6 @@ def validate(view: GodView) -> None:
 
         payload = event.payload
         check(event.seq == seq, "事件序号不连续")
-        if seq == 1:
-            check(isinstance(payload, GameCreated), "缺少开局事件")
         if isinstance(payload, PhaseChanged):
             phase = payload.next_phase
             check(phase == next_phase, f"预期阶段 {next_phase}")
@@ -56,7 +57,7 @@ def validate(view: GodView) -> None:
                 after_settlement = Phase.NIGHT_WOLVES
             elif phase == Phase.SETTLEMENT:
                 check(gunner is None, "遗漏猎人决策")
-            result = winner({view.roles[seat] for seat in alive}, STANDARD_9)
+            result = winner({view.roles[seat] for seat in alive}, board)
             next_phase = {
                 Phase.DEAL: Phase.NIGHT_WOLVES,
                 Phase.NIGHT_WOLVES: Phase.NIGHT_WITCH,
@@ -129,7 +130,7 @@ def validate(view: GodView) -> None:
             check(phase == Phase.FINISHED and seq == len(view.events)
                   and payload.result == result == view.result, "终局结果错误")
 
-    if not view.events or not isinstance(view.events[-1].payload, GameEnded) or set(view.alive) != alive:
+    if not isinstance(view.events[-1].payload, GameEnded) or set(view.alive) != alive:
         raise ValueError("未正常结束或存活名单不一致")
 
 

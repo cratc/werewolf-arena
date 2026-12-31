@@ -12,8 +12,18 @@ from app.engine.events import (
     SpeechOrder, VoteCast, VoteResult, WitchNotified,
 )
 from app.engine.game import GameEngine, winner
+from app.engine.replay import replay
 from app.engine.types import STANDARD_9, Phase, Role
 from scripts.autoplay import validate
+
+
+class PassiveDecision:
+    def choose(self, request):
+        if request.phase in (Phase.NIGHT_WOLVES, Phase.DAY_VOTE):
+            return next(choice for choice in request.choices if choice.target is None)
+        if request.phase == Phase.NIGHT_WITCH:
+            return next(choice for choice in request.choices if choice.skill == "pass")
+        return request.choices[0]
 
 
 class EngineTests(unittest.TestCase):
@@ -57,6 +67,53 @@ class EngineTests(unittest.TestCase):
         for seat in self.game.alive:
             self.game.advance(VoteCast(seat=seat, target=(votes or {}).get(seat)))
 
+    def test_board_defaults(self):
+        self.assertEqual(STANDARD_9.simultaneous_win, "draw")
+        self.assertFalse(STANDARD_9.wolf_king_duel_shot)
+        self.assertEqual(STANDARD_9.witch_self_save, "first_night")
+        self.assertTrue(STANDARD_9.guard_and_save_kills)
+
+    def test_unsupported_boards(self):
+        roles = STANDARD_9.roles.copy()
+        roles[Role.GUARD] = roles.pop(Role.HUNTER)
+        for settings in ({"roles": roles}, {"sheriff_election": True}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                GameEngine(STANDARD_9.model_copy(update=settings))
+
+    def test_fixed_roles_deal_in_seat_order_without_aliasing(self):
+        fixed = dict(reversed(self.roles.items()))
+        game = GameEngine(fixed_roles=fixed, seed=0)
+        fixed.clear()
+        self.assertEqual(game.god_view().roles, {})
+        game.advance()
+        self.assertEqual(game.god_view().roles, self.roles)
+        self.assertEqual([event.payload.seat for event in game.god_view().events
+                          if isinstance(event.payload, RoleAssigned)], list(range(1, 10)))
+
+    def test_fixed_roles_require_exact_seats_and_counts(self):
+        wrong_seats = self.roles.copy()
+        wrong_seats[10] = wrong_seats.pop(1)
+        wrong_counts = {**self.roles, self.witch: Role.SEER}
+        for fixed in ({}, wrong_seats, wrong_counts):
+            with self.subTest(fixed=fixed), self.assertRaises(ValueError):
+                GameEngine(fixed_roles=fixed)
+
+    def test_action_before_deal_is_rejected(self):
+        game = GameEngine(fixed_roles=self.roles)
+        before = game.god_view()
+        with self.assertRaises(ValueError):
+            game.advance(SkillUsed(seat=self.wolves[0], skill="attack", target=None))
+        self.assertEqual(game.god_view(), before)
+        game.advance()
+        self.assertEqual(game.phase, Phase.NIGHT_WOLVES)
+
+    def test_run_round_limit(self):
+        with self.assertRaisesRegex(RuntimeError, "超过 2 轮"):
+            self.game.run(PassiveDecision(), max_rounds=2)
+        self.assertEqual((self.game.round_no, self.game.phase), (3, Phase.NIGHT_WOLVES))
+        self.assertEqual(len(self.payloads(VoteResult)), 2)
+        self.assertFalse(self.payloads(PlayerDied))
+
     def test_deal_and_self_attack(self):
         self.assertEqual(self.game.alive, tuple(range(1, 10)))
         self.assertEqual(len(self.wolves), 3)
@@ -66,6 +123,20 @@ class EngineTests(unittest.TestCase):
         self.night(wolf)
         self.assertNotIn(wolf, self.game.alive)
         self.assertEqual(self.payloads(PlayerDied), [PlayerDied(seat=wolf, causes=("attack",))])
+
+    def test_surviving_wolf_replaces_dead_representative(self):
+        first, second, _ = self.wolves
+        self.night(first)
+        self.day()
+        self.assertEqual(self.game.request.view.seat, second)
+        with self.assertRaises(ValueError):
+            self.game.advance(SkillUsed(seat=first, skill="attack", target=self.seer))
+        with self.assertRaises(ValueError):
+            self.skill("attack", first)
+        self.skill("attack", self.seer)
+        self.assertEqual(self.game.phase, Phase.NIGHT_WITCH)
+        self.assertFalse(any(event.round_no == 2 and isinstance(event.payload, SkillUsed)
+                             for event in self.game.player_view(first).events))
 
     def test_empty_attack_and_abstentions(self):
         self.night()
@@ -79,10 +150,36 @@ class EngineTests(unittest.TestCase):
         self.assertIn(self.witch, self.game.alive)
         self.assertTrue(self.payloads(Announcement)[0].peaceful)
         self.day()
-        self.skill("attack", self.seer)
+        self.skill("attack", self.villagers[0])
         self.assertEqual(len(self.payloads(WitchNotified)), 1)
         with self.assertRaises(ValueError):
-            self.skill("heal", self.seer)
+            self.skill("heal", self.villagers[0])
+        self.skill("poison", self.wolves[0])
+        self.skill("inspect", self.hunter)
+        self.day()
+        self.skill("attack", self.hunter)
+        self.assertEqual(self.game.phase, Phase.NIGHT_SEER)
+        self.assertEqual(len(self.payloads(WitchNotified)), 1)
+
+    def test_attacked_witch_can_poison_instead_of_self_save(self):
+        target = self.wolves[0]
+        self.night(self.witch, "poison", target)
+        self.assertEqual(self.payloads(Announcement)[0].deaths, tuple(sorted((self.witch, target))))
+        self.assertEqual({death.seat: death.causes for death in self.payloads(PlayerDied)},
+                         {self.witch: ("attack",), target: ("poison",)})
+
+    def test_illegal_skills_keep_state_and_allow_retry(self):
+        self.skill("attack")
+        before = self.game.god_view()
+        request = self.game.request
+        for skill, target in (("poison", self.witch), ("heal", self.seer), ("heal", None)):
+            with self.subTest(skill=skill, target=target):
+                with self.assertRaises(ValueError):
+                    self.skill(skill, target)
+                self.assertEqual(self.game.god_view(), before)
+                self.assertEqual(self.game.request, request)
+        self.skill("pass")
+        self.assertEqual(self.game.phase, Phase.NIGHT_SEER)
 
     def test_witch_self_save_policy(self):
         for policy, first, allowed in (("first_night", False, False), ("never", True, False),
@@ -123,6 +220,28 @@ class EngineTests(unittest.TestCase):
         self.skill("attack")
         with self.assertRaises(ValueError):
             self.skill("poison", self.hunter)
+        self.skill("pass")
+        self.assertEqual(self.game.phase, Phase.NIGHT_SEER)
+
+    def test_seer_cannot_inspect_self_or_dead(self):
+        dead = self.villagers[0]
+        self.night(dead)
+        self.day()
+        self.skill("attack")
+        self.skill("pass")
+        for target in (self.seer, dead):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                self.skill("inspect", target)
+        self.skill("inspect", self.wolves[0])
+        self.assertEqual(len(self.payloads(Inspection)), 2)
+
+    def test_dead_seer_skipped_on_following_night(self):
+        self.night(self.seer)
+        self.day()
+        self.skill("attack")
+        self.skill("pass")
+        self.assertEqual(self.game.phase, Phase.DAY_SPEECH)
+        self.assertEqual(len(self.payloads(Inspection)), 1)
 
     def test_poison_blocks_gun_even_with_attack(self):
         for attacked in (False, True):
@@ -153,6 +272,16 @@ class EngineTests(unittest.TestCase):
         self.skill("shoot", self.wolves[0])
         self.assertEqual(self.game.phase, Phase.NIGHT_WOLVES)
         self.assertEqual([death.causes for death in self.payloads(PlayerDied)], [("exile",), ("shot",)])
+
+    def test_hunter_declines_shot_before_day(self):
+        self.night(self.hunter)
+        self.skill("shoot")
+        self.assertIsNone(self.game.result)
+        self.assertEqual(self.game.phase, Phase.DAY_SPEECH)
+        self.assertEqual(self.game.request.view.seat, self.game.alive[0])
+        self.assertEqual(len(self.payloads(PlayerDied)), 1)
+        self.assertFalse(any(isinstance(event.payload, SkillUsed) and event.payload.skill == "shoot"
+                             for event in self.game.player_view(self.seer).events))
 
     def test_tie_no_exile(self):
         self.night()
@@ -193,19 +322,57 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(self.game.phase, Phase.FINISHED)
                 validate(self.game.god_view())
 
-    def test_eliminate_all_and_simultaneous_draw(self):
+    def test_eliminate_all(self):
         board = STANDARD_9.model_copy(update={"win_condition": "eliminate_all"})
         self.assertIsNone(winner({Role.WEREWOLF, Role.SEER}, board))
         self.assertEqual(winner({Role.WEREWOLF}, board), "wolves")
         self.assertEqual(winner({Role.SEER}, board), "good")
-        self.night(self.wolves[0])
-        self.day({self.seer: self.wolves[1]})
-        self.night(self.seer)
-        self.day({self.hunter: self.witch})
-        self.night(self.hunter)
-        self.assertIsNone(self.game.result)
-        self.skill("shoot", self.wolves[2])
-        self.assertEqual(self.game.result, "draw")
+
+    def test_eliminate_all_continues_after_last_villager(self):
+        self.start(win_condition="eliminate_all")
+        for villager, wolf in zip(self.villagers, self.wolves):
+            self.night(villager)
+            self.assertIsNone(self.game.result)
+            self.day({self.seer: wolf})
+        self.assertEqual(self.game.result, "good")
+        validate(self.game.god_view())
+
+    def test_simultaneous_win_for_both_conditions(self):
+        for result in ("draw", "good", "wolves"):
+            with self.subTest(result=result):
+                side = STANDARD_9.model_copy(update={"simultaneous_win": result})
+                city = side.model_copy(update={"win_condition": "eliminate_all"})
+                self.assertEqual(winner({Role.VILLAGER}, side), result)
+                self.assertEqual(winner({Role.SEER}, side), result)
+                self.assertEqual(winner(set(), city), result)
+                self.assertEqual(winner({Role.VILLAGER}, city), "good")
+
+    def test_last_god_hunter_shoots_last_wolf_before_settlement(self):
+        for result in ("draw", "good", "wolves"):
+            with self.subTest(result=result):
+                self.start(simultaneous_win=result)
+                self.night(self.wolves[0])
+                self.day({self.seer: self.wolves[1]})
+                self.night(self.seer)
+                self.day({self.hunter: self.witch})
+                self.night(self.hunter)
+                self.assertIsNone(self.game.result)
+                self.skill("shoot", self.wolves[2])
+                self.assertEqual(self.game.result, result)
+                self.assertEqual(self.game.alive, tuple(self.villagers))
+                view = self.game.god_view()
+                validate(view)
+                self.assertEqual(replay(view.events), view)
+
+    def test_unknown_seat_and_detached_god_view(self):
+        with self.assertRaises(ValueError):
+            self.game.player_view(10)
+        before = self.game.god_view()
+        copy = self.game.god_view()
+        copy.roles.clear()
+        copy.events[0].payload.board.roles.clear()
+        copy.events[-1].audience = "referee"
+        self.assertEqual(self.game.god_view(), before)
 
     def test_inspection_and_private_views(self):
         wolf = self.wolves[0]
@@ -271,7 +438,12 @@ class EngineTests(unittest.TestCase):
                     phase=row["phase"], created_at=row["created_at"], audience=json.loads(row["audience_json"]),
                     payload={"type": row["event_type"], **json.loads(row["payload_json"])},
                 ))
-        self.assertEqual(tuple(events), self.game.god_view().events)
+        view = self.game.god_view()
+        self.assertEqual(tuple(events), view.events)
+        self.assertEqual(replay(events), view)
+        saved.board.roles.clear()
+        self.assertEqual(self.game.board.roles, STANDARD_9.roles)
+        self.assertEqual(self.game.god_view(), view)
 
     def test_autoplay_rejects_duplicate_death_and_wrong_phase(self):
         self.game.run(RandomDecision(42))

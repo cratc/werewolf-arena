@@ -43,8 +43,10 @@ class BoardConfig(BaseModel):
     roles: dict[Role, PositiveInt] = Field(min_length=1)
     sheriff_election: bool = False
     win_condition: Literal["eliminate_side", "eliminate_all"] = "eliminate_side"
+    simultaneous_win: Literal["draw", "good", "wolves"] = "draw"
     witch_self_save: Literal["first_night", "never", "always"] = "first_night"
     guard_and_save_kills: bool = True
+    wolf_king_duel_shot: bool = False  # 第四阶段实现骑士与狼王时，控制决斗出局的狼王能否开枪。
 
 
 STANDARD_9 = BoardConfig(

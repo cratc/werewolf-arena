@@ -1,6 +1,6 @@
 # AI 狼人杀斗蛐蛐
 
-纯 AI 玩家对局，人类以上帝视角观赛。当前是 [四周计划](PLAN.md) **第一阶段第 3 天**：九人标准局可用随机决策跑完整局、保存到 SQLite，并按事件日志重演整局或任意非空前缀。现有 Web 接口仍只创建空对局，未接模型。规则、术语和相关项目的核实状态见[资料库](docs/research/README.md)。
+纯 AI 玩家对局，人类以上帝视角观赛。当前是 [四周计划](PLAN.md) **第二阶段第 6 天**：九人标准局可通过 API 使用随机或模型决策跑完整局、保存到 SQLite，并按事件日志重演整局或任意非空前缀。网页可配置模型档案和座位绑定，观赛页仍只创建空对局。规则、术语和相关项目的核实状态见[资料库](docs/research/README.md)。
 
 ## 安装
 
@@ -21,11 +21,13 @@ python -m pip install -r requirements.txt
 | 环境变量 | TOML 字段 | 默认值与用途 |
 | --- | --- | --- |
 | `WEREWOLF_DB_PATH` | `db_path` | `data/werewolf.sqlite3`，应用启动时创建目录和表 |
-| `AI_BASE_URL` | `ai.base_url` | 空，预留兼容接口地址 |
-| `AI_API_KEY` | `ai.key` | 空，预留密钥，建议仅通过环境变量提供 |
-| `AI_MODEL` | `ai.model` | 空，预留模型名 |
+| `AI_BASE_URL` | `ai.base_url` | 空，兼容接口根地址（需要 `/v1` 时请包含在内） |
+| `AI_API_KEY` | `ai.key` | 空，可选密钥 |
+| `AI_MODEL` | `ai.model` | 空，模型名 |
 
-`config.toml` 和默认数据库目录已加入 `.gitignore`。不要把真实密钥写进示例文件、源码或对局日志。
+启动时，若模型档案表为空且接口地址、模型名均非空，会导入一条名为 `default` 的档案，不自动绑定座位。有档案时不会覆盖或追加。若要永久删除最后一条档案，请同时清空上述导入配置，否则下次启动会再次导入。
+
+**密钥明文保存在本机 SQLite 中**，包括从环境变量导入的密钥。接口仅返回掩码，编辑时留空或回传掩码会保留原密钥。配置接口没有登录鉴权，请仅在可信本机使用，妥善保管数据库和备份。`config.toml` 和默认数据库目录已加入 `.gitignore`。
 
 ## 九人标准局
 
@@ -59,14 +61,22 @@ saved = store.save_game(engine)
 
 `replay(events)` 不依赖种子或数据库。它按开局配置、发牌和玩家行动重跑引擎，逐条校验序号、轮次、阶段、受众和内容；不一致时抛出带 `seq` 的 `ValueError`。返回的 `GodView` 沿用首事件的局 ID 和各事件原时间戳，未到 `GameEnded` 时 `result` 为 `None`。回放验证的是规则和日志的一致性，无法识别改写后仍自洽的输入，例如单独替换一段合法发言。
 
+## 模型对局
+
+向 `POST /api/games` 发送 JSON `{"ai_mode":"model"}`，服务读取 1–9 号位的绑定快照并同步跑完。每个决策只向对应档案的 `POST {base_url}/chat/completions` 发送该玩家的规则、身份、可见历史与合法选项，使用档案的模型、认证、温度、令牌上限与超时。狼队仍由存活狼中座号最小者代表。
+
+模型返回 `{"reasoning":"简短决策依据","action":{"type":"vote","target":3}}` 这样的 JSON。公开发言使用 `type="speech"`、`target=null`，另给出 50–200 字的 `speech`。技能用技能名，投票用 `vote`；动作与目标必须成对匹配。解析错误会带原文和错误说明重试，调用失败也重试，每次决策最多调用两次。未绑定或仍失败时用合法随机行动、模板发言。整局模型调用预算为 300 秒，耗尽或超过 20 轮后不再调用模型，以兜底方式完成对局。
+
+创建和查询接口均返回**上帝视角**的 `events`，不能直接传给玩家。模型模式下，每次行动前有一条 `audience="referee"` 的 `decision`，其中 `payload` 记录座号、`reasoning`、`source` 和 `fallback`；兜底时 `reason` 说明原因（如 `unbound`）。公开发言保存在 `speech` 事件的 `payload.text`。回放使用已记录的选择，不再请求模型。
+
 ## 测试
 
 ```bash
-python -m unittest discover -s tests -v
-# 安装 pytest 后也可运行：python -m pytest -q
+.venv/bin/python -m pytest -q
+.venv/bin/python scripts/autoplay.py -n 20
 ```
 
-引擎测试覆盖技能边界、胜负、信息隔离、固定种子复现与整局事件落盘。冒烟测试用 FastAPI `TestClient` 在进程内发请求，不监听端口。每项使用独立临时数据库，覆盖健康检查、空对局和首条事件落盘、重建应用后查回原局、未知对局 404、首页与静态资源。测试客户端使用定时唤醒以兼容限制线程通知的沙箱，不影响应用运行。
+引擎测试覆盖技能边界、胜负、信息隔离、固定种子复现与整局事件落盘。模型测试模拟 HTTP 响应，覆盖视角提示词、解析、重试兜底和九座对局回放，不连接外部服务。接口测试用 FastAPI `TestClient` 和临时数据库，不监听端口。测试客户端使用定时唤醒以兼容限制线程通知的沙箱，不影响应用运行。
 
 ## 本地启动
 
@@ -76,14 +86,19 @@ python -m unittest discover -s tests -v
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-打开 <http://127.0.0.1:8000/>。占位页会检查服务状态，点击「创建空对局」可保存一局并打开查询结果。接口文档位于 `/docs`。
+打开 <http://127.0.0.1:8000/>。「观赛」页检查服务状态，点击「创建空对局」可保存一局并打开查询结果。「模型配置」页可增删改查档案，为 1–12 号座位分别选择档案或「未绑定」，选择后立即保存。只有点击「测试连通」才向相应服务发送 `GET {base_url}/models`，有密钥时使用 Bearer 认证。接口文档位于 `/docs`。
 
 | 接口 | 行为 |
 | --- | --- |
 | `GET /health` | `200`，返回 `{"status":"ok"}` |
-| `POST /api/games` | 无须请求体；`201` 返回对局，`Location` 响应头指向查询路径 |
-| `GET /api/games/{id}` | `200` 返回已保存的对局，不存在时返回 `404` |
-| `GET /` | `200` 返回观赛占位页 |
+| `POST /api/games` | 无请求体时创建空局；传 `{"ai_mode":"random"}` 或 `{"ai_mode":"model"}` 同步跑完整局。`201` 返回对局，`Location` 响应头指向查询路径 |
+| `GET /api/games/{id}` | `200` 返回已保存的对局，含 `events` 和 `result`（未结束为 `null`），不存在时返回 `404` |
+| `GET /api/model-profiles`、`GET /api/model-profiles/{id}` | 查询档案列表或单条档案 |
+| `POST /api/model-profiles` | `201` 新建，省略 ID 时自动生成，重复 ID 返回 `409` |
+| `PUT /api/model-profiles/{id}`、`DELETE /api/model-profiles/{id}` | 更新档案，或删除并自动解绑相关座位 |
+| `POST /api/model-profiles/{id}/test` | 按档案超时测试，最长 15 秒；返回延迟、模型总数和前 20 个模型 ID，失败时 `ok=false` 并附 `error` |
+| `GET /api/seat-bindings`、`PUT /api/seat-bindings/{seat}` | 查询 12 个座位，或传 `{"profile_id":"档案 ID"}` 绑定单座；传 `{"profile_id":null}` 清除 |
+| `GET /` | `200` 返回观赛与配置页 |
 
 「空对局」指 `phase=waiting`、`round_no=0`、`players=[]`。`board` 保存 9 人标准局配置快照，不代表已经分配座位。创建时在同一事务中写入 `games` 和序号为 1 的 `game_created` 事件，不写入 `players`。事件按对局内的 `seq` 唯一排序，受众可为裁判、全体或指定座位。警长是附加职务，不占独立牌位。
 
@@ -94,12 +109,12 @@ app/
   main.py          FastAPI 应用工厂、路由和生命周期
   config.py        TOML 与环境变量读取
   engine/          九人规则引擎、决策接口、视角与事件模型
-  ai/              模型配置占位，不依赖规则引擎
-  db/              三张表的 schema.sql 和 SQLite 读写
-static/            原生观赛占位页
+  ai/              模型档案、连通测试、视角提示词、结构化解析与模型决策
+  db/              对局、事件与模型配置的 schema.sql 和 SQLite 读写
+static/            原生观赛占位页与模型配置页
 scripts/           随机跑局与事件校验
-tests/             引擎规则测试与 TestClient 冒烟测试
+tests/             引擎、回放、档案与绑定测试，使用 TestClient 和模拟模型服务
 docs/research/     规则、黑话、AI 项目笔记和来源索引
 ```
 
-6/12 人板子、AI 接入和完整观赛界面均不在当前交付范围。
+6/12 人板子、人格库、狼队夜聊和完整观赛界面不在当前交付范围。

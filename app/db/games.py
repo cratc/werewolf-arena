@@ -1,14 +1,11 @@
 import json
-import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, Field, NonNegativeInt, PositiveInt
+from pydantic import AwareDatetime, BaseModel, Field, NonNegativeInt, PositiveInt, computed_field
 
-from app.engine.events import GameCreated, GameEvent
+from app.db import SQLiteStore
+from app.engine.events import GameCreated, GameEnded, GameEvent, Result
 from app.engine.game import GameEngine
 from app.engine.types import BoardConfig, Phase, Role
 
@@ -26,25 +23,17 @@ class Game(BaseModel):
     round_no: NonNegativeInt
     created_at: AwareDatetime
     players: list[PlayerSummary] = Field(default_factory=list)
+    events: tuple[GameEvent, ...] = ()
+
+    @computed_field
+    @property
+    def result(self) -> Result | None:
+        if self.events and isinstance(self.events[-1].payload, GameEnded):
+            return self.events[-1].payload.result
+        return None
 
 
-class GameStore:
-    def __init__(self, path: Path):
-        self.path = path
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self.path)) as connection, connection:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA foreign_keys = ON")
-            yield connection
-
-    def initialize(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-        with self._connect() as connection:
-            connection.executescript(schema)
-
+class GameStore(SQLiteStore):
     def create_game(self, board: BoardConfig) -> Game:
         game = Game(
             id=uuid4(),
@@ -62,7 +51,8 @@ class GameStore:
             audience="public",
             payload=GameCreated(board=game.board),
         )
-        self._save(game, (event,), {})
+        game.events = (event,)
+        self._save(game, {})
         return game
 
     def save_game(self, engine: GameEngine) -> Game:
@@ -75,15 +65,16 @@ class GameStore:
             phase=engine.phase,
             round_no=engine.round_no,
             created_at=view.events[0].created_at,
+            events=view.events,
             players=[
                 PlayerSummary(seat=seat, name=f"{seat}号", alive=seat in view.alive)
                 for seat in view.roles
             ],
         )
-        self._save(game, view.events, view.roles)
+        self._save(game, view.roles)
         return game
 
-    def _save(self, game: Game, events: tuple[GameEvent, ...], roles: dict[int, Role]) -> None:
+    def _save(self, game: Game, roles: dict[int, Role]) -> None:
         with self._connect() as connection:
             connection.execute(
                 """INSERT INTO games (id, board_json, phase, round_no, created_at)
@@ -117,7 +108,7 @@ class GameStore:
                         json.dumps(event.audience),
                         event.created_at.isoformat(),
                     )
-                    for event in events
+                    for event in game.events
                 ),
             )
 
@@ -129,6 +120,9 @@ class GameStore:
             players = connection.execute(
                 "SELECT seat, name, alive FROM players WHERE game_id = ? ORDER BY seat", (game_id,)
             ).fetchall()
+            events = connection.execute(
+                "SELECT * FROM events WHERE game_id = ? ORDER BY seq", (game_id,)
+            ).fetchall()
         return Game(
             id=row["id"],
             board=BoardConfig.model_validate_json(row["board_json"]),
@@ -136,4 +130,10 @@ class GameStore:
             round_no=row["round_no"],
             created_at=row["created_at"],
             players=[PlayerSummary(**dict(player)) for player in players],
+            events=tuple(GameEvent(
+                game_id=event["game_id"], seq=event["seq"], round_no=event["round_no"],
+                phase=event["phase"], created_at=event["created_at"],
+                audience=json.loads(event["audience_json"]),
+                payload={"type": event["event_type"], **json.loads(event["payload_json"])},
+            ) for event in events),
         )

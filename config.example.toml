@@ -1,6 +1,9 @@
 db_path = "data/werewolf.sqlite3"
 
 [ai]
+# 兼容旧配置：启动时仅在档案表为空且 base_url、model 均非空时导入为 default。
+# 后续在「模型配置」页管理档案与座位绑定。密钥以明文保存在本地 SQLite 中。
+# base_url 填接口根地址（可带 /v1），测试连通只会在其后追加 /models。
 base_url = ""
 key = ""
 model = ""

@@ -1,4 +1,4 @@
-"""只声明模型接口配置，暂不连接任何服务。"""
+"""兼容配置文件与环境变量中的单模型设置。"""
 
 from pydantic import BaseModel, Field, SecretStr
 

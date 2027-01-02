@@ -12,7 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from .decision import Decision, DecisionRequest, PlayerView, VisibleEvent
 from .events import (
-    Announcement, Audience, EventPayload, GameCreated, GameEnded, GameEvent, Inspection,
+    Announcement, Audience, DecisionRecord, EventPayload, GameCreated, GameEnded, GameEvent, Inspection,
     PhaseChanged, PlayerAction, PlayerDied, Result, RoleAssigned, SkillUsed, Speech,
     SpeechOrder, VoteCast, VoteResult, WitchNotified,
 )
@@ -122,6 +122,15 @@ class GameEngine:
         self.phase = phase
         self._emit(PhaseChanged(next_phase=phase), "referee" if phase == Phase.DEATH_SKILL else "public")
 
+    def record_decision(self, record: DecisionRecord) -> GameEvent:
+        """仅裁判可见；回放前缀也可以停在行动前的决策记录。"""
+        if not self._choices or record.seat != self._choices[0].seat:
+            raise ValueError("决策座位不符")
+        if isinstance(self._events[-1].payload, DecisionRecord):
+            raise ValueError("重复决策记录")
+        self._emit(record.model_copy(deep=True))
+        return self._events[-1].model_copy(deep=True)
+
     def advance(self, action: PlayerAction | None = None) -> tuple[GameEvent, ...]:
         """首次无参发牌，此后提交一次选择，推进到下一决策点或终局。"""
         if self.result is not None:
@@ -132,6 +141,9 @@ class GameEngine:
                 raise ValueError("请先发牌")
             self._choices = next(self._turns)
         else:
+            record = action.decision if isinstance(action, PlayerAction) else None
+            if record is not None:
+                action = action.model_copy(update={"decision": None})
             if isinstance(action, Speech) and self.phase == Phase.DAY_SPEECH:
                 if action.seat != self._choices[0].seat or not isinstance(action.text, str):
                     raise ValueError("非法发言")
@@ -141,6 +153,8 @@ class GameEngine:
                     action = self._choices[self._choices.index(action)]
                 except ValueError:
                     raise ValueError(f"{self.phase}: 非法行动 {action}") from None
+            if record is not None:
+                self.record_decision(record)
             try:
                 self._choices = self._turns.send(action)
             except StopIteration:

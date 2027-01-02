@@ -3,7 +3,7 @@
 from collections import Counter, deque
 from collections.abc import Iterable
 
-from .events import GameCreated, GameEnded, GameEvent, PlayerAction, PlayerDied, RoleAssigned
+from .events import DecisionRecord, GameCreated, GameEnded, GameEvent, PlayerAction, PlayerDied, RoleAssigned
 from .game import GameEngine, GodView
 from .types import Phase, Role
 
@@ -48,9 +48,12 @@ def replay(events: Iterable[GameEvent]) -> GodView:
         if not pending:
             if engine.phase == Phase.WAITING:
                 pending.extend(engine.advance())
-            elif isinstance(event.payload, PlayerAction):
+            elif isinstance(event.payload, (DecisionRecord, PlayerAction)):
                 try:
-                    pending.extend(engine.advance(event.payload))
+                    if isinstance(event.payload, DecisionRecord):
+                        pending.append(engine.record_decision(event.payload))
+                    else:
+                        pending.extend(engine.advance(event.payload))
                 except ValueError as error:
                     raise ValueError(f"seq={event.seq}: {error}") from error
             else:

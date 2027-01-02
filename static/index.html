@@ -8,14 +8,87 @@
     <script src="/static/app.js" defer></script>
   </head>
   <body>
+    <div class="tabs" role="tablist" aria-label="页面">
+      <button type="button" role="tab" id="watch-tab" aria-selected="true" aria-controls="watch">观赛</button>
+      <button type="button" role="tab" id="config-tab" aria-selected="false" aria-controls="config" tabindex="-1">模型配置</button>
+    </div>
     <main>
-      <div class="moon" aria-hidden="true"></div>
-      <p class="eyebrow">纯 AI 玩家 · 上帝视角</p>
-      <h1>狼人杀斗蛐蛐</h1>
-      <p class="description">9 人标准局 · 目前只保存空对局，不发牌、不调用模型。</p>
-      <button id="create" type="button">创建空对局</button>
-      <p id="result" role="status"></p>
-      <p id="health" role="status">正在检查服务</p>
+      <section id="watch" role="tabpanel" aria-labelledby="watch-tab">
+        <div class="moon" aria-hidden="true"></div>
+        <p class="eyebrow">纯 AI 玩家 · 上帝视角</p>
+        <h1>狼人杀斗蛐蛐</h1>
+        <p class="description">9 人标准局 · 目前只保存空对局，不发牌、不调用模型。</p>
+        <button id="create" type="button">创建空对局</button>
+        <p id="result" role="status"></p>
+        <p id="health" role="status">正在检查服务</p>
+      </section>
+
+      <section id="config" role="tabpanel" aria-labelledby="config-tab" hidden>
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>模型档案</h2>
+            <button id="new-profile" type="button">＋ 新建档案</button>
+          </div>
+          <p id="config-status" class="feedback" role="status"></p>
+          <button id="retry" type="button" class="secondary" hidden>重新加载</button>
+          <p id="empty-profiles" hidden>暂无档案。新建模型档案后，即可为座位分配模型。</p>
+          <ul id="profile-list"></ul>
+        </div>
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>座位绑定</h2>
+            <p id="binding-status" class="feedback" role="status">更改后自动保存</p>
+          </div>
+          <div id="seat-list"></div>
+        </div>
+      </section>
     </main>
+
+    <template id="profile-template">
+      <li class="profile">
+        <div>
+          <h3 class="profile-name"></h3>
+          <span class="profile-url"></span>
+        </div>
+        <div class="profile-details">
+          <span>模型</span><span class="profile-model"></span>
+          <span>密钥</span><code class="profile-key"></code>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary test">测试连通</button>
+          <button type="button" class="secondary edit">编辑</button>
+          <button type="button" class="secondary delete">删除</button>
+        </div>
+        <p class="feedback" role="status"></p>
+      </li>
+    </template>
+
+    <dialog id="profile-dialog" aria-labelledby="editor-title">
+      <form id="profile-form" autocomplete="off">
+        <h2 id="editor-title">新建档案</h2>
+        <div class="form-row">
+          <label>档案名称<input name="name" required autofocus></label>
+          <label>档案 ID<input name="id" placeholder="留空自动生成" spellcheck="false"></label>
+        </div>
+        <label>接口地址（Base URL）
+          <input name="base_url" type="url" placeholder="https://example.com/v1" required spellcheck="false">
+        </label>
+        <label>模型名（Model）<input name="model" required spellcheck="false"></label>
+        <label>API Key
+          <input name="api_key" type="password" autocomplete="new-password" aria-describedby="key-hint">
+        </label>
+        <p id="key-hint">密钥明文保存在本机 SQLite 中，页面只显示掩码。</p>
+        <div class="form-row">
+          <label>温度<input name="temperature" type="number" min="0" max="2" step="any" value="0.8" required></label>
+          <label>最大 Token 数<input name="max_tokens" type="number" min="1" value="1024" required></label>
+          <label>超时（秒）<input name="timeout_seconds" type="number" min="0" step="any" value="60" required></label>
+        </div>
+        <p id="form-error" class="feedback" data-state="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" id="cancel" class="secondary">取消</button>
+          <button type="submit">保存档案</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

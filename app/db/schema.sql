@@ -26,3 +26,25 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL,
     PRIMARY KEY (game_id, seq)
 );
+
+CREATE TABLE IF NOT EXISTS model_profiles (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL,
+    temperature REAL NOT NULL DEFAULT 0.8 CHECK (temperature BETWEEN 0 AND 2),
+    max_tokens INTEGER NOT NULL DEFAULT 1024 CHECK (max_tokens > 0),
+    timeout_seconds REAL NOT NULL DEFAULT 60 CHECK (timeout_seconds > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS seat_bindings (
+    seat INTEGER PRIMARY KEY CHECK (seat BETWEEN 1 AND 12),
+    profile_id TEXT REFERENCES model_profiles(id) ON DELETE SET NULL,
+    persona TEXT DEFAULT ''
+);
+
+INSERT OR IGNORE INTO seat_bindings (seat) VALUES
+    (1), (2), (3), (4), (5), (6), (7), (8), (9), (10), (11), (12);

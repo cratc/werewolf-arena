@@ -11,6 +11,7 @@ class EventType(StrEnum):
     GAME_CREATED = "game_created"
     PHASE_CHANGED = "phase_changed"
     ROLE_ASSIGNED = "role_assigned"
+    DECISION = "decision"
     SKILL_USED = "skill_used"
     WITCH_NOTIFIED = "witch_notified"
     INSPECTION = "inspection"
@@ -39,9 +40,25 @@ class RoleAssigned(BaseModel):
     role: Role
 
 
-class SkillUsed(BaseModel):
-    type: Literal[EventType.SKILL_USED] = EventType.SKILL_USED
+FallbackReason = Literal["unbound", "timeout", "http_error", "invalid_output", "game_timeout", "round_limit"]
+
+
+class DecisionRecord(BaseModel):
+    type: Literal[EventType.DECISION] = EventType.DECISION
     seat: PositiveInt
+    source: Literal["model", "random", "template"] = "model"
+    reasoning: str | None = None
+    fallback: bool = False
+    reason: FallbackReason | None = None
+
+
+class ActionBase(BaseModel):
+    seat: PositiveInt
+    decision: DecisionRecord | None = Field(default=None, exclude=True, repr=False)
+
+
+class SkillUsed(ActionBase):
+    type: Literal[EventType.SKILL_USED] = EventType.SKILL_USED
     skill: Literal["guard", "attack", "heal", "poison", "inspect", "shoot", "duel", "pass"]
     target: PositiveInt | None
 
@@ -68,15 +85,13 @@ class SpeechOrder(BaseModel):
     seats: tuple[PositiveInt, ...]
 
 
-class Speech(BaseModel):
+class Speech(ActionBase):
     type: Literal[EventType.SPEECH] = EventType.SPEECH
-    seat: PositiveInt
     text: str = ""
 
 
-class VoteCast(BaseModel):
+class VoteCast(ActionBase):
     type: Literal[EventType.VOTE_CAST] = EventType.VOTE_CAST
-    seat: PositiveInt
     target: PositiveInt | None
 
 
@@ -103,7 +118,7 @@ class GameEnded(BaseModel):
 
 PlayerAction = SkillUsed | Speech | VoteCast
 EventPayload = (
-    GameCreated | PhaseChanged | RoleAssigned | PlayerAction | WitchNotified | Inspection
+    GameCreated | PhaseChanged | RoleAssigned | DecisionRecord | PlayerAction | WitchNotified | Inspection
     | Announcement | SpeechOrder | VoteResult | PlayerDied | GameEnded
 )
 
